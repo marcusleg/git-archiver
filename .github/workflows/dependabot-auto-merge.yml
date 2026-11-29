@@ -3,6 +3,10 @@ name: Dependabot auto-merge
 # Queues Dependabot's minor and patch updates for auto-merge. GitHub merges
 # them once the required checks (CI's `check` and `image`) pass on a branch
 # that is up to date with main; major updates are left for a human.
+#
+# A grouped pull request counts as minor or patch whatever its update-type
+# says: dependabot.yml groups only those. Dependabot leaves update-type out
+# for some, such as a docker tag with a suffix (1.98-alpine to 1.100-alpine).
 on: pull_request
 
 permissions:
@@ -18,6 +22,7 @@ jobs:
         uses: dependabot/fetch-metadata@v2
 
       - if: >-
+          steps.metadata.outputs.dependency-group != '' ||
           steps.metadata.outputs.update-type == 'version-update:semver-minor' ||
           steps.metadata.outputs.update-type == 'version-update:semver-patch'
         run: gh pr merge --auto --rebase "$PR_URL"
