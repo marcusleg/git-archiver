@@ -352,30 +352,46 @@ impl Tab {
     }
 
     async fn click(&self, selector: &str, label: &str) {
-        let button = self
-            .wait_until(
-                &format!("a visible {selector:?} labelled {label:?}"),
-                || self.visible_button(selector, label),
-            )
-            .await;
-        self.click_on(&button).await;
+        self.click_found(
+            &format!("a visible {selector:?} labelled {label:?}"),
+            || self.visible_button(selector, label),
+        )
+        .await;
     }
 
-    /// Clicks the middle of `element` with the mouse, scrolling it into view
-    /// first. Unlike `Element::click`, this works with JavaScript off: that
-    /// waits on an `IntersectionObserver`, whose callback never runs then.
-    async fn click_on(&self, element: &Element) {
-        element
-            .call_js_fn(
-                "function() {
-                    this.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
-                }",
-                false,
-            )
-            .await
-            .expect("scroll into view");
-        let point = element.clickable_point().await.expect("a point to click");
+    /// Clicks the middle of the element `find` gives with the mouse,
+    /// scrolling it into view first, and returns that element. A live update
+    /// can swap the page's content between finding the element and clicking
+    /// it; if the element is gone by then, this finds it again. Unlike
+    /// `Element::click`, this works with JavaScript off: that waits on an
+    /// `IntersectionObserver`, whose callback never runs then.
+    async fn click_found<F, Fut>(&self, what: &str, mut find: F) -> Element
+    where
+        F: FnMut() -> Fut,
+        Fut: Future<Output = Option<Element>>,
+    {
+        let (element, point) = self
+            .wait_until(what, || {
+                let found = find();
+                async move {
+                    let element = found.await?;
+                    element
+                        .call_js_fn(
+                            "function() {
+                                this.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+                            }",
+                            false,
+                        )
+                        .await
+                        .ok()?;
+                    // Fails once the element has left the page.
+                    let point = element.clickable_point().await.ok()?;
+                    Some((element, point))
+                }
+            })
+            .await;
         self.page.click(point).await.expect("click");
+        element
     }
 
     async fn visible_button(&self, selector: &str, label: &str) -> Option<Element> {
@@ -462,8 +478,11 @@ impl Tab {
     /// Replaces what's in the visible field labelled `label` with `text`,
     /// typed key by key.
     pub async fn fill(&self, label: &str, text: &str) {
-        let field = self.field(label).await;
-        self.click_on(&field).await;
+        let field = self
+            .click_found(&format!("a visible field labelled {label:?}"), || {
+                self.find_field(label)
+            })
+            .await;
         field
             .call_js_fn("function() { this.select() }", false)
             .await
@@ -484,6 +503,14 @@ impl Tab {
 
     /// The visible field whose label reads `label`.
     async fn field(&self, label: &str) -> Element {
+        self.wait_until(&format!("a visible field labelled {label:?}"), || {
+            self.find_field(label)
+        })
+        .await
+    }
+
+    /// The visible field whose label reads `label`, if there is one now.
+    async fn find_field(&self, label: &str) -> Option<Element> {
         let has_label = format!(
             "function() {{
                 return this.checkVisibility()
@@ -491,28 +518,27 @@ impl Tab {
             }}",
             serde_json::to_string(label).unwrap()
         );
-        self.wait_until(&format!("a visible field labelled {label:?}"), || async {
-            for field in self.page.find_elements("input").await.unwrap_or_default() {
-                let labelled = field
-                    .call_js_fn(has_label.clone(), false)
-                    .await
-                    .ok()
-                    .and_then(|r| r.result.value)
-                    == Some(true.into());
-                if labelled {
-                    return Some(field);
-                }
+        for field in self.page.find_elements("input").await.unwrap_or_default() {
+            let labelled = field
+                .call_js_fn(has_label.clone(), false)
+                .await
+                .ok()
+                .and_then(|r| r.result.value)
+                == Some(true.into());
+            if labelled {
+                return Some(field);
             }
-            None
-        })
-        .await
+        }
+        None
     }
 
     /// Clicks the visible table row that mentions `name`, on its status
     /// cell rather than the repo name, with a real mouse click.
     pub async fn click_row(&self, name: &str) {
-        let cell = self.row_cell(name).await;
-        self.click_on(&cell).await;
+        self.click_found(&format!("a visible row {name:?}"), || {
+            self.find_row_cell(name)
+        })
+        .await;
     }
 
     /// Scrolls the visible table row that mentions `name` to the middle of
@@ -540,15 +566,21 @@ impl Tab {
 
     /// The status cell of the visible table row that mentions `name`.
     async fn row_cell(&self, name: &str) -> Element {
-        self.wait_until(&format!("a visible row {name:?}"), || async {
-            for row in self.visible("tbody tr").await {
-                if inner_text(&row).await.contains(name) {
-                    return row.find_element("td:nth-child(2)").await.ok();
-                }
-            }
-            None
+        self.wait_until(&format!("a visible row {name:?}"), || {
+            self.find_row_cell(name)
         })
         .await
+    }
+
+    /// The status cell of the visible table row that mentions `name`, if
+    /// there is one now.
+    async fn find_row_cell(&self, name: &str) -> Option<Element> {
+        for row in self.visible("tbody tr").await {
+            if inner_text(&row).await.contains(name) {
+                return row.find_element("td:nth-child(2)").await.ok();
+            }
+        }
+        None
     }
 
     /// Waits until the row of the repo `identity` is the one marked
@@ -569,17 +601,15 @@ impl Tab {
     /// Clicks the visible link whose text contains `label`, with a real
     /// mouse click.
     pub async fn click_link(&self, label: &str) {
-        let link = self
-            .wait_until(&format!("a visible link {label:?}"), || async {
-                for link in self.visible("a").await {
-                    if inner_text(&link).await.contains(label) {
-                        return Some(link);
-                    }
+        self.click_found(&format!("a visible link {label:?}"), || async {
+            for link in self.visible("a").await {
+                if inner_text(&link).await.contains(label) {
+                    return Some(link);
                 }
-                None
-            })
-            .await;
-        self.click_on(&link).await;
+            }
+            None
+        })
+        .await;
     }
 
     /// The text of each element matching `selector` that a person can see.
