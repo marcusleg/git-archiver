@@ -645,7 +645,9 @@ impl Tab {
     }
 
     /// Waits until the page's URL has the path `path` and the page there
-    /// has loaded.
+    /// has loaded. Selecting a row on a desktop pushes the URL before the
+    /// script has fetched the repo's page and swapped it in, so this also
+    /// waits for the live content to be that path's, where the page has any.
     pub async fn arrives_at(&self, path: &str) {
         self.wait_until(&format!("the URL path to be {path:?}"), || async {
             let url = self.page.url().await.ok()??;
@@ -656,6 +658,19 @@ impl Tab {
             // Fails while the old page's context is torn down.
             let state = self.page.evaluate("document.readyState").await.ok()?;
             (state.into_value::<String>().ok()? == "complete").then_some(())
+        })
+        .await;
+        self.wait_until(&format!("the page to show {path:?}"), || async {
+            let shown: String = self
+                .page
+                .evaluate(
+                    "document.querySelector('main[data-live]')?.dataset.live ?? location.pathname",
+                )
+                .await
+                .ok()?
+                .into_value()
+                .ok()?;
+            (shown == path).then_some(())
         })
         .await;
     }
