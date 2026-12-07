@@ -14,7 +14,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 FROM scratch AS binary
 COPY --from=build /git-archiver /git-archiver
 
-FROM docker.io/library/alpine:3.24
+FROM docker.io/library/alpine:3.25
 # git-daemon carries `git http-backend`, which serves the archives.
 RUN apk add --no-cache git git-daemon ca-certificates \
     && adduser -D -H -u 10001 -s /sbin/nologin archiver \
